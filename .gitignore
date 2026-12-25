@@ -1,0 +1,35 @@
+# Terraform working files
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+*.tfplan
+**/terraform.tfstate.d/
+
+# Terraform crash logs
+crash.log
+crash.*.log
+
+# Credentials and private keys
+*.pem
+*.ppk
+*.key
+.aws/
+.env
+.env.*
+
+# Local overrides
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+infrastructure/wiz-plan
+
+# Old Mumbai inventory and local Terraform plan
+infrastructure/wiz-plan
+infrastructure/ec2 describe-instances *
