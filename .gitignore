@@ -33,3 +33,12 @@ infrastructure/wiz-plan
 # Old Mumbai inventory and local Terraform plan
 infrastructure/wiz-plan
 infrastructure/ec2 describe-instances *
+
+# Kubernetes secrets and local configuration
+kubernetes/secrets.yaml
+kubernetes/*-secret.yaml
+kubeconfig
+
+# Go build outputs
+application/tasky
+application/*.out
