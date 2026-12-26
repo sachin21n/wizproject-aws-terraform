@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -19,41 +20,50 @@ import (
 )
 
 var SECRET_KEY string = os.Getenv("SECRET_KEY")
-var userCollection *mongo.Collection = database.OpenCollection(database.Client, "user")
 
-
-func SignUp(c * gin.Context){
-	
+func SignUp(c *gin.Context) {
 	var user models.User
+
 	if err := c.BindJSON(&user); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	var ctx, cancel = context.WithTimeout(context.Background(), 100*time.Second)
 
-	emailCount, err := userCollection.CountDocuments(ctx, bson.M{"email": user.Email})
-	defer cancel()
-
-	if err != nil {
-		log.Panic(err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "error occured while checking for the email"})
+	if user.Password == nil || user.Name == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "name and password are required"})
+		return
 	}
 
-	password := HashPassword(*user.Password)
-	user.Password = &password
+	userCollection, err := database.GetCollection("user")
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database temporarily unavailable"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	emailCount, err := userCollection.CountDocuments(ctx, bson.M{"email": user.Email})
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database temporarily unavailable"})
+		return
+	}
 
 	if emailCount > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "User with this email already exists!"})
 		return
 	}
+
+	password := HashPassword(*user.Password)
+	user.Password = &password
 	user.ID = primitive.NewObjectID()
+
 	resultInsertionNumber, insertErr := userCollection.InsertOne(ctx, user)
 	if insertErr != nil {
-		msg := fmt.Sprintf("user item was not created")
-		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "user item was not created"})
 		return
 	}
-	defer cancel()
+
 	userId := user.ID.Hex()
 	username := *user.Name
 
@@ -70,60 +80,80 @@ func SignUp(c * gin.Context){
 	})
 
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name : "userID",
-		Value : userId,
+		Name:    "userID",
+		Value:   userId,
 		Expires: expirationTime,
 	})
+
 	http.SetCookie(c.Writer, &http.Cookie{
-		Name : "username",
-		Value : username,
+		Name:    "username",
+		Value:   username,
 		Expires: expirationTime,
 	})
 
 	c.JSON(http.StatusOK, resultInsertionNumber)
-
-
 }
-func Login(c * gin.Context){
+
+func Login(c *gin.Context) {
 	var user models.User
 	var foundUser models.User
-	
+
 	if err := c.BindJSON(&user); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "bind error"})
 		return
 	}
-	var ctx, cancel = context.WithTimeout(context.Background(), 100*time.Second)
 
-	err := userCollection.FindOne(ctx, bson.M{"email": user.Email}).Decode(&foundUser)
+	if user.Password == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "password is required"})
+		return
+	}
+
+	userCollection, err := database.GetCollection("user")
+	if err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database temporarily unavailable"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	err = userCollection.FindOne(ctx, bson.M{"email": user.Email}).Decode(&foundUser)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": " email or password is incorrect"})
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "email or password is incorrect"})
+			return
+		}
+
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database temporarily unavailable"})
+		return
+	}
+
+	if foundUser.Password == nil || foundUser.Name == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "email or password is incorrect"})
 		return
 	}
 
 	passwordIsValid, msg := VerifyPassword(*user.Password, *foundUser.Password)
-	defer cancel()
-
-	if passwordIsValid != true {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+	if !passwordIsValid {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": msg})
 		return
 	}
 
 	if foundUser.Email == nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "User not found!"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User not found!"})
 		return
 	}
+
 	userId := foundUser.ID.Hex()
 	username := *foundUser.Name
-	
+
 	shouldRefresh, err, expirationTime := auth.RefreshToken(c)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "refresh token error"})
 		return
 	}
 
-	if shouldRefresh{
+	if shouldRefresh {
 		token, err, expirationTime := auth.GenerateJWT(userId)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "error occured while generating token"})
@@ -137,35 +167,37 @@ func Login(c * gin.Context){
 		})
 
 		http.SetCookie(c.Writer, &http.Cookie{
-			Name : "userID",
-			Value : userId,
+			Name:    "userID",
+			Value:   userId,
 			Expires: expirationTime,
 		})
+
 		http.SetCookie(c.Writer, &http.Cookie{
-			Name : "username",
-			Value : username,
+			Name:    "username",
+			Value:   username,
 			Expires: expirationTime,
 		})
-		
 	} else {
 		http.SetCookie(c.Writer, &http.Cookie{
-			Name : "userID",
-			Value : userId,
+			Name:    "userID",
+			Value:   userId,
 			Expires: expirationTime,
 		})
+
 		http.SetCookie(c.Writer, &http.Cookie{
-			Name : "username",
-			Value : username,
+			Name:    "username",
+			Value:   username,
 			Expires: expirationTime,
 		})
 	}
+
 	c.JSON(http.StatusOK, gin.H{"msg": "login successful"})
 }
 
-func Todo(c * gin.Context) {
+func Todo(c *gin.Context) {
 	session := auth.ValidateSession(c)
 	if session {
-		c.HTML(http.StatusOK,"todo.html", nil)
+		c.HTML(http.StatusOK, "todo.html", nil)
 	}
 }
 

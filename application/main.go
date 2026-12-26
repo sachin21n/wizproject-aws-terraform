@@ -12,7 +12,7 @@ func index(c *gin.Context) {
 }
 
 func main() {
-	godotenv.Overload()
+	_ = godotenv.Load()
 	
 	router := gin.Default()
 	router.LoadHTMLGlob("assets/*.html")
